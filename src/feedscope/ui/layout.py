@@ -34,9 +34,11 @@ MARK_COL_WIDTH = 2
 # 的「批内有才占列」先例，无时间可取的源（知乎热榜）行式与从前一致
 TIME_COL_WIDTH = 5
 
-# 正文 markdown 可用宽 = 容器宽 - 8：
-# 滚动条(2) + 左右 padding 0 2(4) + 2 列余量防 Rich 二次折行
-MD_OVERHEAD = 8
+# 阅读列最多 96 格（见 ReadingScreen 的 .read-body 子部件 max-width）。
+# 容器预留滚动条(2) + 左右 padding(4)，正文再留 2 格防 Rich 二次折行。
+READING_MAX_WIDTH = 96
+READING_OVERHEAD = 6
+MD_WRAP_SPARE = 2
 
 # resize 防抖：拖拽改宽会连发 Resize，稳定后再整屏重排
 RESIZE_DEBOUNCE = 0.15  # 秒
@@ -59,9 +61,10 @@ def list_title_width(
     )
 
 
-def md_body_width(container_width: int) -> int:
-    """详情正文的折行可用宽。"""
-    return max(20, container_width - MD_OVERHEAD)
+def md_body_width(container_width: int, indent: int = 0) -> int:
+    """阅读列内的折行可用宽，子回复再扣除缩进。"""
+    column_width = min(READING_MAX_WIDTH, container_width - READING_OVERHEAD)
+    return max(1, column_width - MD_WRAP_SPARE - indent)
 
 
 def meta_col_text(source: Source, it: FeedItem) -> str:

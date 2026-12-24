@@ -53,7 +53,7 @@ class DetailScreen(PagedReadingScreen):
     # Markdown 标题规则必须 CSS 级（见 reading.READING_CSS 的说明），其余
     # 共享样式走 ReadingScreen.DEFAULT_CSS
     CSS = READING_CSS + """
-    .answers-header { padding: 0 2; text-style: bold; }
+    .answers-header { text-style: bold; }
     """
 
     _worker_group = "load"  # 首载/重试/翻页同组互斥（换篇整组取消）
@@ -86,7 +86,7 @@ class DetailScreen(PagedReadingScreen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield VerticalScroll(id="detail-body")
+        yield VerticalScroll(id="detail-body", classes="read-body")
         yield Footer()
 
     def _body_scroll(self) -> VerticalScroll:

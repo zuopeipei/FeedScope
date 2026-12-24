@@ -57,8 +57,8 @@ class AnswerScreen(PagedReadingScreen):
     # Markdown 标题规则必须 CSS 级（见 reading.READING_CSS 的说明），其余
     # 共享样式走 ReadingScreen.DEFAULT_CSS
     CSS = READING_CSS + """
-    .comments-header { padding: 1 2; text-style: bold; }
-    #cm-loading { padding: 1 2; }
+    .comments-header { padding: 1 0; text-style: bold; }
+    #cm-loading { padding: 1 0; }
     """
 
     _worker_group = "comments"  # 评论首载/重试/翻页同组互斥（换楼层整组取消）
@@ -97,7 +97,7 @@ class AnswerScreen(PagedReadingScreen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield VerticalScroll(id="answer-body-scroll")
+        yield VerticalScroll(id="answer-body-scroll", classes="read-body")
         yield Footer()
 
     def _body_scroll(self) -> VerticalScroll:

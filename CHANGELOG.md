@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reading screens use a left-aligned column up to 96 terminal cells wide, reflowing when the window changes width.
 - Zhihu recommendations and following feeds retain individual answers. Opening an answer with full content shows the selected author first, followed by other answers to the same question. Entries with only an excerpt link to the original answer.
 
 ## [0.4.0] - 2026-11-20

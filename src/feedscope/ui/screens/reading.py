@@ -40,15 +40,15 @@ from feedscope.core.models import FeedItem
 from feedscope.core.source import CommentLoader, DetailLoader, LoginRequired, Source
 from feedscope.ui import Bindings, feedback
 from feedscope.ui.labels import retranslate_bindings
-from feedscope.ui.layout import RESIZE_DEBOUNCE, md_body_width
+from feedscope.ui.layout import READING_MAX_WIDTH, RESIZE_DEBOUNCE, md_body_width
 
 if TYPE_CHECKING:
     from feedscope.ui.app import FeedScopeApp  # 运行时导入会与 app.py 成环
 
 
 def divider() -> Static:
-    """全宽分隔线（dim 灰）：楼层/区块之间的边界，超宽由容器裁掉。"""
-    return Static("[dim]" + "─" * 200 + "[/dim]", classes="answer-divider")
+    """阅读列分隔线（dim 灰），窄屏超宽部分由容器裁掉。"""
+    return Static("[dim]" + "─" * READING_MAX_WIDTH + "[/dim]", classes="answer-divider")
 
 
 def dim_line(text: str, **kwargs: Any) -> Static:
@@ -109,21 +109,24 @@ class ReadingScreen(Screen[None]):
     # 增量，原先五对逐字相同的规则（#detail-title ↔ #answer-title 等）归位
     # 成语义类。例外见 READING_CSS（要压过 widget 自带 DEFAULT_CSS 的规则）
     DEFAULT_CSS = """
-    /* 楼层/区块分隔线（divider()）：两屏共用，超宽由容器裁掉 */
-    .answer-divider { width: 1fr; height: 1; }
+    /* 楼层与正文统一左对齐，滚动区保持全屏宽；宽度算术见 ui/layout.py。 */
+    .read-body { padding: 0 2; scrollbar-gutter: stable; align: left top; }
+    .read-body > * { width: 1fr; max-width: 96; }
+    /* 楼层/区块分隔线 */
+    .answer-divider { height: 1; text-wrap: nowrap; text-overflow: clip; }
 
-    /* 标题行（加粗 + ascii 边框）与元信息行 */
-    .read-title { text-style: bold; padding: 1 2; border: ascii; width: 1fr; text-wrap: wrap; }
-    .read-meta { padding: 0 2; }
+    /* 标题行与元信息行 */
+    .read-title { text-style: bold; padding: 1 0; text-wrap: wrap; }
+    .read-meta { padding: 0; }
     /* 主正文（问题描述 / 回答全文） */
-    .read-main { padding: 0 2; }
+    .read-main { padding: 0; }
     /* 楼层头（窄终端长头折行不裁剪）与楼层正文 */
-    .floor-head { padding: 1 2 0 2; text-wrap: wrap; }
-    .floor-body { padding: 0 2; }
+    .floor-head { padding: 1 0 0 0; text-wrap: wrap; }
+    .floor-body { padding: 0; }
     /* 子回复的缩进变体（回答屏的楼中楼） */
-    .floor-head.sub, .floor-body.sub { margin-left: 3; }
+    .floor-head.sub, .floor-body.sub { margin-left: 3; max-width: 93; }
     /* 尾部状态行（加载预告 / EOF 标记 / 空态） */
-    .tail-line { padding: 1; }
+    .tail-line { padding: 1 0; }
     """
 
     def __init__(self) -> None:
@@ -425,7 +428,7 @@ class PagedReadingScreen(ReadingScreen):
 
     def _md_width(self, indent: int = 0) -> int:
         """正文折行宽（折行算术与 CSS 常量的对应关系集中在 ui/layout.py）。"""
-        return max(md_body_width(self._body_scroll().region.width) - indent, 20)
+        return md_body_width(self._body_scroll().region.width, indent)
 
     def _relabel_bindings(self, labels: dict[str, str], *, hide: str = "") -> None:
         """类级占位键位文案换源词汇表；hide 指定的键整体隐藏（保留绑定，

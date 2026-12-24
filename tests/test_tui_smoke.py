@@ -25,6 +25,7 @@ import feedscope.sources  # noqa: F401  先触发真实源注册
 from feedscope.core.models import Answer, Comment, DetailDoc, FeedItem
 from feedscope.core.registry import _REGISTRY
 from feedscope.core.source import DetailLoader, FeedLoader, Source, SourceError
+from feedscope.core.text import display_width
 from feedscope.ui.app import FeedScopeApp
 from feedscope.ui.layout import META_COL_MAX, meta_col_text, score_col_width
 from feedscope.ui.screens.answer import AnswerScreen
@@ -32,6 +33,7 @@ from feedscope.ui.screens.detail import DetailScreen
 from feedscope.ui.screens.language import LanguageScreen
 from feedscope.ui.screens.main import MainScreen
 from feedscope.ui.screens.source_setup import ManageSourcesScreen, OnboardingScreen
+from feedscope.ui.wrap import wrap_markdown
 
 
 def test_meta_col_text_unified_rule() -> None:
@@ -837,6 +839,87 @@ async def _run_answer_layer_flow(opened: list[str]) -> None:
 
 def test_answer_layer_flow(stub_registry, opened) -> None:
     asyncio.run(_run_answer_layer_flow(opened))
+
+
+async def _run_reading_column_flow() -> None:
+    app = FeedScopeApp()
+    async with app.run_test(size=(160, 24)) as pilot:
+        assert await settle(pilot, lambda: len(app.main.items) == 3)
+        await pilot.press("enter")
+        detail = app.screen
+        assert isinstance(detail, DetailScreen)
+        assert await settle(pilot, lambda: detail._rendered)
+
+        async def check_column(screen, terminal_width: int, column_width: int) -> None:
+            assert await settle(pilot, lambda: screen._rendered_width == terminal_width)
+            for w in screen.query(".read-title, .read-meta, .read-main, .floor-head, .floor-body, .answer-divider"):
+                indent = 3 if w.has_class("sub") else 0
+                assert w.content_region.x == 2 + indent
+                assert w.content_region.width == column_width - indent
+            for w in screen.query(Markdown):
+                assert w.region.width <= column_width
+            for w in screen.query(".answer-divider"):
+                assert w.render_line(0).text == "─" * column_width
+
+        await check_column(detail, 160, 96)
+        first = detail.query(".floor-body").first(Markdown)
+        text = detail.loader.doc.answers[0].content_md
+        wide_source = first.source
+        wide_height = first.region.height
+        assert wide_source == wrap_markdown(text, 94)
+        assert all(display_width(line.rstrip()) <= 96 for line in wide_source.splitlines())
+
+        body = detail._body_scroll()
+        body.scroll_to(y=8, animate=False)
+        assert await settle(pilot, lambda: body.scroll_y == 8)
+        await pilot.resize_terminal(52, 24)
+        await check_column(detail, 52, 46)
+        assert body.scroll_y == 8
+        first = detail.query(".floor-body").first(Markdown)
+        assert first.source == wrap_markdown(text, 44)
+        assert first.source != wide_source
+        assert first.region.height > wide_height
+        assert all(not line.startswith(("，", "。")) for line in first.source.splitlines())
+
+        # 窄屏下翻页保持视口，新批正文沿用当前列宽。
+        body.scroll_end(animate=False)
+        assert await settle(pilot, lambda: body.scroll_y == body.max_scroll_y > 0)
+        scroll_before = body.scroll_y
+        await pilot.press("ctrl+n")
+        assert await settle(pilot, lambda: len(detail.query(".floor-head")) == 5)
+        assert body.scroll_y == scroll_before
+        await check_column(detail, 52, 46)
+        assert detail.query(".floor-body").last(Markdown).source == wrap_markdown(
+            detail.loader.doc.answers[-1].content_md, 44
+        )
+
+        body.scroll_home(animate=False)
+        await pilot.pause()
+        await pilot.press("enter")
+        answer = app.screen
+        assert isinstance(answer, AnswerScreen)
+        assert await settle(pilot, lambda: len(answer.query(".floor-head")) == 3)
+        await check_column(answer, 52, 46)
+        assert answer.query_one("#answer-content", Markdown).source == wrap_markdown(text, 44)
+
+        await pilot.resize_terminal(160, 24)
+        await check_column(answer, 160, 96)
+        assert answer.query_one("#answer-content", Markdown).source == wide_source
+        await pilot.press("ctrl+n")
+        assert await settle(pilot, lambda: len(answer.query(".floor-head")) == 4)
+        await check_column(answer, 160, 96)
+
+        await pilot.resize_terminal(26, 24)
+        await check_column(answer, 26, 20)
+        assert answer.query_one("#answer-content", Markdown).source == wrap_markdown(text, 18)
+        await pilot.press("escape")
+        assert app.screen is detail
+        await check_column(detail, 26, 20)
+        assert len(detail.query(".floor-head")) == 5
+
+
+def test_reading_column(stub_registry) -> None:
+    asyncio.run(_run_reading_column_flow())
 
 
 async def _run_answer_empty_comments_resize_flow(monkeypatch) -> None:
