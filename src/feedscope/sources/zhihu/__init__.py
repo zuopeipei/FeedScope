@@ -11,11 +11,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import ClassVar
 
 from feedscope.core.i18n import t
-from feedscope.core.models import FeedItem
+from feedscope.core.models import DetailDoc, FeedItem
 from feedscope.core.registry import register
 from feedscope.core.source import (
     DetailLoader,
@@ -24,13 +25,18 @@ from feedscope.core.source import (
     SourceError,
 )
 from feedscope.sources.zhihu.fetch import (
+    _ANSWERS_FEEDS_TOP,
     FOLLOW_API,
     HOT_API,
     RECOMMEND_API,
     ZhihuApiFeedLoader,
+    ZhihuQuestionLoader,
     fetch_hot_list,
     open_question,
 )
+from feedscope.sources.zhihu.parse import _parse_answer
+
+logger = logging.getLogger(__name__)
 
 # 各流的 (API URL, referer)：URL 逐字照抄页面自己发的首请求；referer 是页面
 # 发该请求时所在的页面（fetch referrer 选项指定）。热榜页是 SSR、页面不发
@@ -54,9 +60,8 @@ class ZhihuSource(Source):
         "recommend": "sources.zhihu.feeds.recommend",
         "follow": "sources.zhihu.feeds.follow",
     }
-    # 信息流只留问题卡（parse 层过滤想法/文章/视频等其余类型）：
-    # 所有条目 Enter 都是 TUI 详情，无跳浏览器的分叉
-    detail_kinds = frozenset({"", "question"})
+    # 推荐/关注卡带正文时原地阅读；仅有摘要的 answer_link 走原文链接。
+    detail_kinds = frozenset({"", "question", "answer"})
     detail_unit_label = "units.answer"
     login_url = "https://www.zhihu.com/signin"  # 2026 起热榜/信息流都在登录墙后
     login_cookie = "z_c0"  # feedscope login 扫码后写入 profile 的判登 cookie
@@ -78,4 +83,22 @@ class ZhihuSource(Source):
         m = re.search(r"question/(\d+)", item.url or "")
         if not m:
             raise SourceError(t("errors.zhihu_no_question_id", label=t("sources.zhihu.label")))
-        return await open_question(m.group(1))
+        qid = m.group(1)
+        if item.kind in {"answer", "answer_link"}:
+            match = re.fullmatch(r"answer/([0-9]+)", item.id)
+            if (not match or not item.extra.get("content")
+                    or item.url != f"https://www.zhihu.com/question/{qid}/{item.id}"):
+                raise SourceError(t("errors.zhihu_answer_unavailable"))
+            target = {**item.extra, "id": match.group(1), "author": {"name": item.meta}}
+            answer = _parse_answer(target, qid)
+            doc = DetailDoc(title=item.title, answers=[answer])
+            # 用卡片回答初始化已读到的楼层，首批和后续页都沿用同一套 URL 去重。
+            referer = f"https://www.zhihu.com/question/{qid}"
+            loader = ZhihuQuestionLoader(doc, _ANSWERS_FEEDS_TOP.format(qid=qid), referer, qid)
+            try:
+                await loader.load_more()
+            except SourceError:
+                # 卡片本身仍可阅读；游标保留在首页，Ctrl+N 可重试其他回答。
+                logger.debug("同题回答首页加载失败", exc_info=True)
+            return loader
+        return await open_question(qid)

@@ -26,9 +26,9 @@ def stub_registry():
     _REGISTRY.update(saved)
 
 
-def test_two_builtin_themes_discovered() -> None:
+def test_builtin_themes_discovered() -> None:
     names = [t.name for t in theme_mod.available()]
-    assert names == ["editor-dark", "editor-light"], "内置两主题按名排序"
+    assert names == ["editor-dark", "editor-light", "terminal"]
 
 
 def test_theme_completeness_and_contract() -> None:
@@ -39,7 +39,12 @@ def test_theme_completeness_and_contract() -> None:
         assert th.primary and th.background and th.foreground, f"{name} 缺基础色槽"
         assert set(th.variables) >= {"link-color", "footer-key-foreground", "nav-sel-background"}
         vs = th.to_color_system().generate()
-        assert vs["link-color"] == th.primary, f"{name}：链接要可认，蓝只给链接"
+        if name == "terminal":
+            assert th.ansi
+            assert vs["link-color"] == "ansi_default"
+            assert vs["ansi-background"] == vs["ansi-foreground"] == "ansi_default"
+        else:
+            assert vs["link-color"] == th.primary, f"{name}：链接要可认，蓝只给链接"
     assert themes["editor-dark"].dark is True
     assert themes["editor-light"].dark is False
 
@@ -62,13 +67,14 @@ def test_bad_theme_file_skipped(monkeypatch, tmp_path) -> None:
                      / "src/feedscope/ui/themes/editor-dark.toml").read_text(encoding="utf-8"),
                     encoding="utf-8")
     monkeypatch.setattr(theme_mod, "_cache", None)
-    assert [t.name for t in theme_mod.available()] == ["editor-dark"], "好文件注册、坏文件跳过"
+    assert [t.name for t in theme_mod.available()] == ["editor-dark", "terminal"]
 
 
 def test_resolve_falls_back_to_default() -> None:
     assert theme_mod.resolve(None) == "editor-dark"
     assert theme_mod.resolve("no-such-theme") == "editor-dark"
     assert theme_mod.resolve("editor-light") == "editor-light"
+    assert theme_mod.resolve("terminal") == "terminal"
 
 
 def test_config_theme_roundtrip(tmp_path, monkeypatch) -> None:

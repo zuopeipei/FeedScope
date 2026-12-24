@@ -57,6 +57,7 @@ title = "选择语言 / Choose Language"
 hint = "Enter 确认 · Esc 取消 / Enter to confirm · Esc to cancel"
 
 [theme]
+follow_terminal = "跟随终端"
 title = "界面主题"
 hint = "Enter 应用 · Esc 取消"
 toast_applied = "主题已切换：{name}"
@@ -171,6 +172,7 @@ zhihu_session_stale = "{label} 登录态已失效（HTTP {status}），重新登
 zhihu_api_structure = "{label} 开题接口返回结构异常"
 zhihu_question_gone = "{label} 该问题可能已被删除或不存在"
 zhihu_answer_out_of_range = "{label} 该回答不在已加载范围内，先在问题里按 Ctrl+N 加载更多"
+zhihu_answer_unavailable = "该回答的正文或链接不完整，请回到列表按 F5 刷新后再打开。"
 zhihu_answer_no_id = "{label} 拿不到该回答的 id，暂时无法进评论层"
 zhihu_comments_failed = "{label} 评论区打开失败：{error}"
 zhihu_no_question_id = "{label} 该条目没有问题 id，无法进详情"

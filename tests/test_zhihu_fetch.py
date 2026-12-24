@@ -10,13 +10,16 @@ test_channel.py 集中测，这里只验知乎专属的登录墙开页校验钩�
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from conftest import FakeTab
 
 import feedscope.sources.zhihu.fetch as zhihu_fetch
 from feedscope.core.browser import ChannelTab
+from feedscope.core.models import FeedItem
 from feedscope.core.source import LoginRequired
+from feedscope.sources.zhihu import ZhihuSource
 from feedscope.sources.zhihu.fetch import (
     ZhihuApiFeedLoader,
     ZhihuQuestionLoader,
@@ -138,7 +141,7 @@ def _tab_for(page: FakePage) -> FakeTab:
     """conftest 共享 FakeTab 包 FakePage 状态机：单请求走 _cm_api_page（评论翻页
     计数），复合脚本（开题/子回复补全）按 markers 路由到 FakePage 方法。"""
     return FakeTab(
-        on_fetch=lambda req: (None, page._cm_api_page()),
+        on_fetch=lambda req: (None, json.dumps(page._cm_api_page())),
         markers=[("metaUrl", page._open_question), ("Promise.all", page._complete_children)],
     )
 
@@ -213,6 +216,30 @@ def test_open_question_first_batch_answers_from_feeds(monkeypatch) -> None:
     assert ans.comment_count == "12 条评论"
     assert ans.content_md == "答"
     asyncio.run(loader.close())
+
+
+def test_open_feed_answer_pins_selected_and_loads_other_answers(monkeypatch) -> None:
+    aid = 2011798106161840829
+    item = FeedItem(
+        source="zhihu", id=f"answer/{aid}", title="问题", kind="answer",
+        url=f"https://www.zhihu.com/question/123/answer/{aid}", meta="选中答主",
+        extra={"content": "<p>选中正文</p>"},
+    )
+
+    async def _fake(url: str, referer: str) -> dict:
+        return {
+            "data": [_feeds_answer_dict(456), _feeds_answer_dict(aid)],
+            "paging": {"is_end": True, "next": ""},
+        }
+
+    monkeypatch.setattr("feedscope.sources.zhihu.fetch._api_json", _fake)
+    loader = asyncio.run(ZhihuSource().open_detail(item))
+    assert [answer.url for answer in loader.doc.answers] == [
+        item.url, "https://www.zhihu.com/question/123/answer/456",
+    ]
+    assert loader.doc.answers[0].author == "选中答主"
+    assert loader.doc.answers[0].content_md == "选中正文"
+    assert loader.done
 
 
 def test_open_comments_api_first_page(monkeypatch) -> None:
@@ -496,7 +523,7 @@ def test_hot_list_from_api(monkeypatch) -> None:
 
 
 def test_api_feed_loader_pages_and_dedup(monkeypatch) -> None:
-    """游标翻页（paging.next）：跨页按问题 id 去重，噪音卡不进列表。"""
+    """游标翻页（paging.next）：跨页按回答 ID 去重，保留同题不同回答。"""
     calls: list[str] = []
 
     async def _fake(url: str, referer: str) -> dict:
@@ -511,7 +538,7 @@ def test_api_feed_loader_pages_and_dedup(monkeypatch) -> None:
                 next_url="second",
             )
         return _rec_page(
-            [_answer_item(2, 99, title="重复问题（另一回答）"), _answer_item(3, 33)],
+            [_answer_item(2, 22), _answer_item(2, 99), _answer_item(3, 33)],
             next_url="third",
             is_end=True,
         )
@@ -519,11 +546,11 @@ def test_api_feed_loader_pages_and_dedup(monkeypatch) -> None:
     monkeypatch.setattr("feedscope.sources.zhihu.fetch._api_json", _fake)
     loader = ZhihuApiFeedLoader("first", "https://www.zhihu.com/")
     new = asyncio.run(loader.load_more())
-    assert [it.id for it in new] == ["question/1", "question/2"]  # feed_group 被丢弃
+    assert [it.id for it in new] == ["answer/11", "answer/22"]  # feed_group 被丢弃
     assert [it.meta for it in new] == ["作者", "乙"]
     assert not loader.done  # 还有下一页
     new = asyncio.run(loader.load_more())
-    assert [it.id for it in new] == ["question/3"]  # 同问题的另一回答不重复进列表
+    assert [it.id for it in new] == ["answer/99", "answer/33"]
     assert loader.done  # is_end 且 next 空
     assert asyncio.run(loader.load_more()) == []  # done 后不再请求
     assert calls == ["first", "second"]  # 翻页把 next 游标传回

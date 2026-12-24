@@ -847,6 +847,7 @@ class MainScreen(MainSetupScreen):
 
     async def _theme_flow(self) -> None:
         from feedscope.ui.screens.theme import ThemeScreen
+        from feedscope.ui.theme import display_name
 
         name = await self.app.push_screen(
             ThemeScreen(highlight=self.app.theme), wait_for_dismiss=True
@@ -855,7 +856,7 @@ class MainScreen(MainSetupScreen):
             return
         self.app.theme = name  # Textual 即时应用全屏换肤
         config.save_theme(name)
-        feedback.info(self, t("theme.toast_applied", name=name))
+        feedback.info(self, t("theme.toast_applied", name=display_name(name)))
 
     def action_copy_link(self) -> None:
         """Ctrl+Y：复制当前条目链接（详情/回答层的 Ctrl+Y 复制的是正在读的）。"""

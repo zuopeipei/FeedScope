@@ -1,7 +1,7 @@
 """主题选择弹层（Ctrl+T）：镜像语言选择屏的结构，但语义更简单——主题是
 
 纯显示层，Enter 即时应用（App.theme 当场生效）+ 落盘；Esc 取消不动。
-行 id = 主题注册名（editor-dark / editor-light / 用户新增的 TOML 名）。
+行 id = 主题注册名，终端主题另有本地化文案。
 """
 
 from __future__ import annotations
@@ -35,7 +35,8 @@ class ThemeScreen(ArrowModalScreen[str | None]):
         with Vertical(id="theme-dialog", classes="modal-card"):
             yield Label(t("theme.title"), id="theme-title")
             yield OptionList(
-                *[Option(th.name, id=th.name) for th in self._themes], id="theme-list"
+                *[Option(theme_mod.display_name(th.name), id=th.name) for th in self._themes],
+                id="theme-list",
             )
             yield Label(t("theme.hint"), id="theme-hint")
 

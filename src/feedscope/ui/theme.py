@@ -1,4 +1,4 @@
-"""主题加载器：ui/themes/ 下一个 TOML 一个主题，自动发现（镜像 core/i18n）。
+"""主题加载器：自动发现 ui/themes/ 下的固定配色，并注册跟随终端的 ANSI 主题。
 
 - 新增主题 = 复制一份 TOML 改色，零代码改动；键校验测试（tests/test_theme.py）
   钉住完整性——缺色槽/缺变量名 CI 红，坏文件运行时跳过 + 警告（i18n 同款容错）
@@ -13,15 +13,19 @@ from __future__ import annotations
 
 import logging
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from textual.theme import Theme
+from textual.theme import BUILTIN_THEMES, Theme
+
+from feedscope.core.i18n import t
 
 logger = logging.getLogger(__name__)
 
 _DIR = Path(__file__).parent / "themes"
 DEFAULT = "editor-dark"
+TERMINAL = "terminal"
 
 # 必填色槽（键校验的钉子）：漏一个 = 整文件跳过，不部分上色
 _SLOTS = (
@@ -46,7 +50,7 @@ _cache: list[Theme] | None = None
 
 
 def available() -> list[Theme]:
-    """全部可用主题（按 name 排序；坏文件跳过 + 警告，绝不挡启动）。"""
+    """全部可用主题（坏文件跳过 + 警告，绝不挡启动）。"""
     global _cache
     if _cache is None:
         themes: list[Theme] = []
@@ -58,14 +62,54 @@ def available() -> list[Theme]:
                 if missing:
                     logger.warning("主题 %s 缺字段 %s，已跳过", path.name, missing)
                     continue
-                themes.append(_build(data))
+                theme = _build(data)
+                if theme.name != TERMINAL:
+                    themes.append(theme)
             except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError) as exc:
                 logger.warning("主题 %s 无法解析，已跳过：%s", path.name, exc)
         if not themes:  # 内置主题全坏 = 安装损坏，退 Textual 缺省而不是黑屏
             logger.warning("ui/themes/ 下没有可用主题，回退 Textual 内置主题")
             return []
-        _cache = themes
+        _cache = [*themes, _terminal_theme()]
     return list(_cache)
+
+
+def _terminal_theme() -> Theme:
+    base = BUILTIN_THEMES["ansi-dark"]
+    return replace(
+        base,
+        name=TERMINAL,
+        variables={
+            **base.variables,
+            "ansi-background": "ansi_default",
+            "ansi-foreground": "ansi_default",
+            "border-blurred": "ansi_default",
+            "block-cursor-foreground": "ansi_default",
+            "block-cursor-background": "ansi_default",
+            "block-cursor-text-style": "bold reverse",
+            "block-cursor-blurred-text-style": "underline",
+            "footer-key-foreground": "ansi_default",
+            "nav-sel-background": "ansi_default",
+            "link-color": "ansi_default",
+            "link-color-hover": "ansi_default",
+            "link-background-hover": "transparent",
+            "link-style-hover": "bold underline",
+            "input-cursor-foreground": "ansi_default",
+            "input-cursor-background": "ansi_default",
+            "input-cursor-text-style": "reverse",
+            "input-selection-foreground": "ansi_default",
+            "input-selection-background": "ansi_default",
+            "screen-selection-foreground": "ansi_default",
+            "screen-selection-background": "ansi_default",
+            "scrollbar-background": "ansi_default",
+            "scrollbar-background-hover": "ansi_default",
+            "scrollbar-background-active": "ansi_default",
+        },
+    )
+
+
+def display_name(name: str) -> str:
+    return t("theme.follow_terminal") if name == TERMINAL else name
 
 
 def _build(data: dict[str, Any]) -> Theme:

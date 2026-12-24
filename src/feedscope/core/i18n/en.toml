@@ -59,6 +59,7 @@ title = "选择语言 / Choose Language"
 hint = "Enter 确认 · Esc 取消 / Enter to confirm · Esc to cancel"
 
 [theme]
+follow_terminal = "Follow terminal"
 title = "UI theme"
 hint = "Enter to apply · Esc to cancel"
 toast_applied = "theme switched: {name}"
@@ -174,6 +175,7 @@ zhihu_session_stale = "{label} session is stale (HTTP {status}) — signing in a
 zhihu_api_structure = "{label} question API returned an unexpected structure"
 zhihu_question_gone = "{label}: the question may have been deleted or does not exist"
 zhihu_answer_out_of_range = "{label}: that answer is not loaded yet — press Ctrl+N in the question to load more first"
+zhihu_answer_unavailable = "This answer is missing its content or link. Refresh the feed (F5) and open it again."
 zhihu_answer_no_id = "{label}: cannot get that answer's id, the comment layer is unavailable for now"
 zhihu_comments_failed = "{label}: failed to open comments: {error}"
 zhihu_no_question_id = "{label}: this item has no question id, cannot open detail"

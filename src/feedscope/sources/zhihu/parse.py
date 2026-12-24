@@ -122,34 +122,45 @@ def _hot_api_items(data: dict[str, Any]) -> list[FeedItem]:
     return out
 
 
-def _feed_api_item(r: dict[str, Any]) -> FeedItem | None:
-    """推荐/关注 feed API 条目 -> FeedItem；None = 丢弃。
+def _feed_id(target: dict[str, Any], kind: str) -> str:
+    identifier = str(target.get("id") or "")
+    if identifier.isascii() and identifier.isdecimal():
+        return identifier
+    match = re.search(rf"/{kind}s?/([0-9]+)(?:[/?#]|$)", target.get("url") or "")
+    return match.group(1) if match else ""
 
-    只留能进终端详情的问题卡（详情只支持问题页，文章/想法/视频等不展示）：
-    - answer 卡（推荐 TOPIC_ACKNOWLEDGED_* / 关注 MEMBER_[VOTEUP_|ANSWER_]）：
-      标题取所属问题，作者取回答作者（与站方卡片展示的信息同源）
-    - question 卡（关注 MEMBER_ASK_QUESTION）：标题直接在 target 上
-    - 其余（feed_group 分组卡、文章/想法/视频/广告）不进列表
-    """
-    t = r.get("target") or {}
-    if t.get("type") == "answer":
-        q = t.get("question") or {}
-        qid, title = str(q.get("id") or ""), strip_zwsp(q.get("title") or "")
-        author = strip_zwsp((t.get("author") or {}).get("name") or "")
-    elif t.get("type") == "question":
-        qid, title = str(t.get("id") or ""), strip_zwsp(t.get("title") or "")
-        author = strip_zwsp((t.get("author") or {}).get("name") or "")
-    else:
+
+def _feed_api_item(r: dict[str, Any]) -> FeedItem | None:
+    """推荐/关注里按回答 ID 保留答主；真正的问题卡仍打开问题。"""
+    target = r.get("target") or {}
+    kind = target.get("type")
+    if kind not in {"answer", "question"}:
         return None
+    question = (target.get("question") or {}) if kind == "answer" else target
+    qid = _feed_id(question, "question")
+    title = strip_zwsp(question.get("title") or "")
     if not qid or not title:
         return None
+    item_id = f"question/{qid}"
+    url = f"https://www.zhihu.com/{item_id}"
+    extra = {}
+    if kind == "answer":
+        aid = _feed_id(target, "answer")
+        if not aid:
+            return None
+        item_id = f"answer/{aid}"
+        url += f"/{item_id}"
+        content = target.get("content")
+        if isinstance(content, str) and content.strip() and not target.get("is_truncated"):
+            extra = {key: target[key] for key in (
+                "content", "created_time", "comment_count", "voteup_count"
+            ) if key in target}
+        else:
+            # 只有摘要时，Enter 直达该回答的网页。
+            kind = "answer_link"
     return FeedItem(
-        source="zhihu",
-        id=f"question/{qid}",
-        title=title,
-        url=f"https://www.zhihu.com/question/{qid}",
-        kind="question",
-        meta=author,  # 信息流元信息列放作者全名；列宽截断统一在 UI
+        source="zhihu", id=item_id, title=title, url=url, kind=kind, extra=extra,
+        meta=strip_zwsp((target.get("author") or {}).get("name") or ""),
     )
 
 
@@ -218,19 +229,21 @@ def _feeds_answers(data: dict[str, Any], qid: str) -> list[Answer]:
         aid = str(tgt.get("id") or "")
         if tgt.get("type") != "answer" or not aid:
             continue
-        votes = tgt.get("voteup_count") or 0
-        cc = tgt.get("comment_count") or 0
-        created = tgt.get("created_time") or 0
-        out.append(
-            Answer(
-                author=strip_zwsp((tgt.get("author") or {}).get("name") or t("words.anonymous")),
-                votes=votes_text(votes),
-                content_md=_md(tgt.get("content") or ""),
-                time=fmt_unix(created),
-                url=f"https://www.zhihu.com/question/{qid}/answer/{aid}",
-                comment_count=t("display.comments_n", n=fmt_count(cc)) if cc else "",
-            )
-        )
+        out.append(_parse_answer(tgt, qid))
     return out
+
+
+def _parse_answer(tgt: dict[str, Any], qid: str) -> Answer:
+    votes = tgt.get("voteup_count") or 0
+    cc = tgt.get("comment_count") or 0
+    created = tgt.get("created_time") or 0
+    return Answer(
+        author=strip_zwsp((tgt.get("author") or {}).get("name") or t("words.anonymous")),
+        votes=votes_text(votes),
+        content_md=_md(tgt.get("content") or ""),
+        time=fmt_unix(created),
+        url=f"https://www.zhihu.com/question/{qid}/answer/{tgt['id']}",
+        comment_count=t("display.comments_n", n=fmt_count(cc)) if cc else "",
+    )
 
 

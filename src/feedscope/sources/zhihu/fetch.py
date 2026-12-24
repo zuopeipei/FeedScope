@@ -11,6 +11,7 @@ TLS/自动头/cookie 与浏览器会话完全自洽（风控一致性优先，�
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import Any
@@ -137,12 +138,21 @@ async def _fetch_json(url: str, referrer: str | None = None, zse93: bool = False
     与页面请求同形。401/403 的语义转译归 _api_json/调用方。
     """
     status, body = await _tab.fetch(
-        url, source=t("sources.zhihu.label"), headers=_headers(zse93), referrer=referrer
+        url, source=t("sources.zhihu.label"), headers=_headers(zse93),
+        referrer=referrer, as_text=True,
     )
     if status:
         raise SourceError(t("errors.zhihu_api_status", status=status))
-    # 顶层不是 JSON 对象（登录墙 HTML 等）由 ChannelTab.fetch 统一报结构异常
-    return body or {}
+    # 用 Python 解 JSON，避免浏览器把超过 2^53 的回答或问题 ID 舍入。
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError) as exc:
+        raise SourceError(
+            t("errors.bad_structure_not_object", source=t("sources.zhihu.label"))
+        ) from exc
+    if not isinstance(data, dict):
+        raise SourceError(t("errors.bad_structure_not_object", source=t("sources.zhihu.label")))
+    return data
 
 
 async def _comment_page(url: str) -> tuple[list[Comment], str, bool]:
@@ -324,8 +334,8 @@ class ZhihuApiFeedLoader(FeedLoader):
     """游标分页 API 的信息流 Loader（推荐/关注）：请求走常驻通道页签。
 
     不持有页签（通道是进程级单例，随会话生灭）；done 只在响应明示没有下一页
-    （is_end / next 空）时为真——拉空可能只是抖动，n 可再试；按 question id
-    去重与首批共用 dedup_append。
+    （is_end / next 空）时为真——拉空可能只是抖动，n 可再试；按条目 ID
+    去重：回答和问题各自独立。
     """
 
     def __init__(self, first_url: str, referer: str) -> None:

@@ -94,9 +94,18 @@ def test_zhihu_feed_api_item_variants() -> None:
         }
     )
     assert a is not None
-    assert a.id == "question/1951716962645288920"  # 去重键用所属问题（与 DOM 版一致）
-    assert a.url == "https://www.zhihu.com/question/1951716962645288920"
+    assert a.id == "answer/2011798106161840829"  # 按回答 ID 去重，保留同题不同答主
+    assert a.url == "https://www.zhihu.com/question/1951716962645288920/answer/2011798106161840829"
     assert a.meta == "作者"  # 元信息列放回答作者（与 DOM 版 data-zop 同源信息）
+    assert a.kind == "answer_link" and a.extra == {}  # 仅摘要的回答走原文链接
+    full = _feed_api_item({"target": {
+        "id": 2011798106161840830, "type": "answer", "content": "<p>正文</p>",
+        "question": {"id": 1951716962645288920, "title": "问题标题"},
+        "author": {"name": "另一答主"}, "voteup_count": 5,
+    }})
+    assert full is not None and full.kind == "answer"
+    assert full.id == "answer/2011798106161840830"
+    assert full.extra == {"content": "<p>正文</p>", "voteup_count": 5}
     # question 卡（关注 MEMBER_ASK_QUESTION）
     q = _feed_api_item(
         {

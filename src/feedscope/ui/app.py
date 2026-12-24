@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Sequence
 from typing import ClassVar
 
 from textual.app import App
 from textual.binding import Binding
+from textual.filter import LineFilter, Monochrome, NoColor
 
 import feedscope.sources  # noqa: F401  import 即注册
 from feedscope.core import config, http, i18n, timefmt
@@ -26,9 +28,10 @@ from feedscope.ui import Bindings
 from feedscope.ui.account import AccountFlow
 from feedscope.ui.labels import retranslate_bindings
 from feedscope.ui.screens.main import MainScreen
-from feedscope.ui.theme import register_all, resolve
+from feedscope.ui.theme import TERMINAL, register_all, resolve
 
 logger = logging.getLogger(__name__)
+_TERMINAL_NO_COLOR = NoColor()
 
 
 def _no_prewarm() -> bool:
@@ -51,6 +54,21 @@ class FeedScopeApp(App[None]):
     # Theme/Quit/Keys/Screenshot 系统命令，对本应用全是冗余——主题有自己的
     # Ctrl+T 选择屏（一文件一主题，见 ui/themes/）、退出有 q，其余是调试入口。
     ENABLE_COMMAND_PALETTE = False
+
+    CSS = """
+    .-theme-terminal .feed-nav-active { text-style: bold underline; }
+    .-theme-terminal #source-tabs.pane-focus .source-tab-active,
+    .-theme-terminal #feed-nav.pane-focus .feed-nav-active {
+        background: $background;
+        color: $foreground;
+        text-style: bold reverse;
+    }
+    .-theme-terminal Screen > .screen--selection,
+    .-theme-terminal Input > .input--selection { text-style: reverse; }
+    .-theme-terminal OptionList:focus > .option-list--option-highlighted {
+        text-style: bold underline;
+    }
+    """
 
     # 键位全部非打印键：字母/数字会被中文输入法拦进候选框，一个动作只留
     # 一个键，不给字母留别名。全局只剩退出（Ctrl+C 连按退出是 Textual 自带
@@ -77,6 +95,16 @@ class FeedScopeApp(App[None]):
         self.accounts = AccountFlow(self)
         # 已读/已见状态（● 新 / ○ 未读 / 空已读 的判据）：惰性加载，见 core/store.py
         self.state = ReadState()
+
+    def get_line_filters(self) -> Sequence[LineFilter]:
+        """NO_COLOR 下仍保留终端默认色，避免 Monochrome 将默认前景和背景都变成黑色。"""
+        filters = super().get_line_filters()
+        if self.no_color and self.theme == TERMINAL:
+            return [
+                _TERMINAL_NO_COLOR if isinstance(filter_, Monochrome) else filter_
+                for filter_ in filters
+            ]
+        return filters
 
     @property
     def main(self) -> MainScreen | None:

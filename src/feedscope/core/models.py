@@ -16,7 +16,7 @@ class FeedItem:
     - reddit：subreddit（详情 meta 拼装用）
     - rss：feed_key / feed_label / author / published / content_html（详情读回正文）
     - telegram：channel / author / published / content_md（详情读回正文）
-    - zhihu：不使用
+    - zhihu：content / created_time / comment_count / voteup_count（信息流回答详情）
     """
 
     source: str                        # 源 id，如 "zhihu"

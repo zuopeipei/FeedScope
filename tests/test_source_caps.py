@@ -26,7 +26,7 @@ def test_zhihu_feed_declaration() -> None:
     assert z.feeds == ["hot", "recommend", "follow"]
     assert [z.label_of(f) for f in z.feeds] == ["热榜", "推荐", "关注"]
     assert z.supports_detail  # Enter 进终端详情屏（回答）
-    assert z.detail_kinds == frozenset({"", "question"})
+    assert z.detail_kinds == frozenset({"", "question", "answer"})
 
 
 def test_x_source_declaration() -> None:

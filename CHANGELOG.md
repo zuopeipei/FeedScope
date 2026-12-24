@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Follow terminal theme (`Ctrl+T`), using the active terminal's colors and ANSI palette.
+
+### Changed
+
+- Zhihu recommendations and following feeds retain individual answers. Opening an answer with full content shows the selected author first, followed by other answers to the same question. Entries with only an excerpt link to the original answer.
+
 ## [0.4.0] - 2026-11-20
 
 ### Added
