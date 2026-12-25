@@ -114,6 +114,14 @@ class FeedScopeApp(App[None]):
                 return screen
         return None
 
+    def restore_sub_title(self, previous: str | None) -> None:
+        """回到信息流时使用当前分页状态；其他屏恢复进入前的标题。"""
+        main = self.main
+        if main is not None and self.screen is main:
+            main.restore_feed_status()
+        elif previous is not None:
+            self.sub_title = previous
+
     def on_mount(self) -> None:
         self.title = t("app.title")
         retranslate_bindings(self)  # App 级键位（ctrl+q）的键式文案解析，见 ui/labels.py

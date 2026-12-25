@@ -30,10 +30,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from rich.markup import escape
 from textual.binding import Binding
 from textual.containers import VerticalScroll
-from textual.events import Resize
+from textual.events import MouseScrollDown, Resize
 from textual.screen import Screen
 from textual.timer import Timer
 from textual.widgets import Label, Static
+from textual.worker import Worker
 
 from feedscope.core.i18n import t
 from feedscope.core.models import FeedItem
@@ -41,6 +42,7 @@ from feedscope.core.source import CommentLoader, DetailLoader, LoginRequired, So
 from feedscope.ui import Bindings, feedback
 from feedscope.ui.labels import retranslate_bindings
 from feedscope.ui.layout import READING_MAX_WIDTH, RESIZE_DEBOUNCE, md_body_width
+from feedscope.ui.pagination import near_bottom, worker_busy
 
 if TYPE_CHECKING:
     from feedscope.ui.app import FeedScopeApp  # 运行时导入会与 app.py 成环
@@ -70,6 +72,41 @@ def floor_head(
     parts.append(f"[b]{escape(author)}[/b]")
     parts.extend(f"[dim]{escape(x)}[/dim]" for x in fields if x)
     return Static("  ".join(parts), classes=classes, name=name)
+
+
+class ReadingScroll(VerticalScroll):
+    """实际下滚与到底/内容不足一屏时继续下翻都可触发预加载。"""
+
+    def _check_more(self) -> None:
+        if self.is_mounted and isinstance(self.screen, PagedReadingScreen):
+            self.screen._maybe_auto_more()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value > old_value:
+            self._check_more()
+
+    def action_scroll_down(self) -> None:
+        if not self.is_vertical_scroll_end and self.allow_vertical_scroll:
+            super().action_scroll_down()
+        else:
+            self._check_more()
+
+    def action_page_down(self) -> None:
+        if not self.is_vertical_scroll_end and self.allow_vertical_scroll:
+            super().action_page_down()
+        else:
+            self._check_more()
+
+    def action_scroll_end(self) -> None:
+        if not self.is_vertical_scroll_end and self.allow_vertical_scroll:
+            super().action_scroll_end()
+        else:
+            self._check_more()
+
+    def on_mouse_scroll_down(self, event: MouseScrollDown) -> None:
+        if not (event.ctrl or event.shift) and self.is_vertical_scroll_end:
+            self._check_more()
 
 
 # 正文统一格式（所有源同形）：Markdown 标题抹平成段落样式——Textual 缺省
@@ -136,6 +173,7 @@ class ReadingScreen(Screen[None]):
         self._rendered_width = 0  # 渲染时实际使用的容器宽（首布局前渲染 = 0，见 _render_done）
         self._last_width = 0
         self._resize_timer: Timer | None = None
+        self._restoring_scroll = False
         self._hint: Static | None = None
 
     @abstractmethod
@@ -210,7 +248,14 @@ class ReadingScreen(Screen[None]):
             return  # 屏幕正在被关闭：放弃重排
         self._render_done()  # 重排后的折行宽才是当前有效宽
         # 重排后恢复阅读位置（内容高度要等一次刷新才更新，故延后滚动）
-        body.call_after_refresh(body.scroll_to, y=scroll_y, animate=False)
+        body.call_after_refresh(self._restore_scroll, scroll_y)
+
+    def _restore_scroll(self, scroll_y: float) -> None:
+        self._restoring_scroll = True
+        try:
+            self._body_scroll().scroll_to(y=scroll_y, animate=False, immediate=True)
+        finally:
+            self._restoring_scroll = False
 
     # ---- 尾行 hint 的挂载/摘除（随楼层增删反复挂载，class 不用 id 防撞重）----
 
@@ -235,8 +280,7 @@ class ReadingScreen(Screen[None]):
         if self._resize_timer is not None:
             self._resize_timer.stop()
             self._resize_timer = None
-        if self._prev_sub_title is not None:
-            self.app.sub_title = self._prev_sub_title
+        cast("FeedScopeApp", self.app).restore_sub_title(self._prev_sub_title)
         await self._close_loader()
 
 
@@ -312,9 +356,32 @@ class PagedReadingScreen(ReadingScreen):
     loader: DetailLoader | CommentLoader | None = None
     _exhausted: bool = False  # 翻页对象已到头，Ctrl+N 不再触发加载
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._more_hint_key = "read.hint_more"
+        self._resize_pending = False
+
     # ---- 翻页（Ctrl+N：加载更多 / 失败态重试）----
 
+    def _maybe_auto_more(self) -> None:
+        if (
+            self.app.screen is self
+            and self._rendered
+            and not self._restoring_scroll
+            and self.loader is not None
+            and not self._exhausted
+            and self._more_hint_key == "read.hint_more"
+            and near_bottom(self._body_scroll())
+            and not worker_busy(self, self._worker_group, "rerender")
+        ):
+            self.action_more()
+
+    def _more_hint(self) -> str:
+        return t(self._more_hint_key, unit=self._unit)
+
     def action_more(self) -> None:
+        if worker_busy(self, self._worker_group, "rerender"):
+            return  # 自动与手动共用在途请求，避免取消尚未取完的一页
         if self.loader is None:
             # 首载失败（或还在途）时 Ctrl+N = 原地重试：比起 Esc 退出再进，动线不断
             self.run_worker(self._retry(), group=self._worker_group, exclusive=True)
@@ -323,32 +390,63 @@ class PagedReadingScreen(ReadingScreen):
             # 常驻尾行之外再给瞬时反馈：按键不无声
             feedback.info(self.app, t("read.no_more_plain", unit=self._unit))
             return
-        self.run_worker(self._load_more(), group=self._worker_group, exclusive=True)
+        self.run_worker(self._load_more(), group=self._worker_group)
+
+    def _rerender(self) -> None:
+        if worker_busy(self, self._worker_group):
+            # loader 的 doc 包含新批次，等追加完成再整屏重排，防止同一批被挂两遍。
+            self._resize_pending = True
+            return
+        self._resize_pending = False
+        super()._rerender()
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if (
+            self._resize_pending
+            and event.worker.node is self
+            and event.worker.group == self._worker_group
+            and event.worker.is_finished
+        ):
+            self._rerender()
 
     async def _load_more(self) -> None:
         body = self._body_scroll()
         loader = self.loader
         if loader is None:
             return
-        self._remove_hint()
-        loading = Label(f"[dim]{t('read.loading_more')}[/dim]", classes="tail-line more-loading")
-        await body.mount(loading)
+        # 原地换提示，保留尾行高度；拿到新批后先追加再摘加载行，底部视口不会因
+        # 临时删掉旧尾行而向上跳。用户在请求期间仍可自由滚动。
+        loading, self._hint = self._hint, None
+        if loading is None:
+            loading = Label(classes="tail-line")
+            await body.mount(loading)
+        loading.styles.min_height = max(1, loading.region.height)
+        loading.set_class(False, "tail-hint")
+        loading.add_class("more-loading")
+        loading.update(f"[dim]{t('read.loading_more')}[/dim]")
+        self._more_hint_key = "read.hint_more"
         try:
             new = await loader.load_more()
         except Exception as exc:
+            if loader is not self.loader:
+                return
             # 不再静默：失败要告诉用户（否则按 Ctrl+N 无反馈，误以为按键失灵）
             self._note_auth_failure(exc)  # 会话失效要记账（Ctrl+U 直给登录框）
             feedback.fail(self.app, self.source, exc, action="feedback.action_more_failed")
+            self._more_hint_key = "read.more_failed_retry"
             new = []
         if loader is not self.loader:
             return  # 期间换目标/关闭：旧 loader 的迟到结果直接丢弃
-        if loading.parent is not None:  # 期间可能整屏重排过，loading 已被清掉
-            loading.remove()
         # 最后一批可能正好取尽：done 当场生效，不再让用户多按一次 Ctrl+N；
         # 拉空但没到头（网慢/懒加载没触发）不判死，尾行保留预告可再按
         self._exhausted = loader.done
         if new:
             await self._mount_batch(new)
+            await body.query(".tail-empty").remove()
+        elif not self._exhausted and self._more_hint_key == "read.hint_more":
+            self._more_hint_key = "read.more_empty_retry"
+        if loading.parent is not None:
+            await loading.remove()
         await self._mount_tail()
 
     @abstractmethod
@@ -385,6 +483,8 @@ class PagedReadingScreen(ReadingScreen):
         self.workers.cancel_group(self, "rerender")
         await self._close_page_loader()
         self._exhausted = False
+        self._more_hint_key = "read.hint_more"
+        self._resize_pending = False
         self._reset_render_state()
         self._rendered = False
         self._remove_hint()

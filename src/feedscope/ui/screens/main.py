@@ -9,6 +9,7 @@ App 只留全局退出与生命周期（见 app.py）。主屏状态（选中位
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import webbrowser
@@ -19,7 +20,7 @@ from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.events import Key, Resize
+from textual.events import Key, MouseScrollDown, Resize
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
@@ -42,6 +43,7 @@ from feedscope.ui.layout import (
     time_col_width,
 )
 from feedscope.ui.list_render import LIST_ROW_CSS, MARK_UNREAD, build_item
+from feedscope.ui.pagination import near_bottom, worker_busy
 from feedscope.ui.screens.detail import DetailScreen
 from feedscope.ui.screens.favorites import FavoritesScreen
 from feedscope.ui.screens.help import HelpScreen, global_rows, group_rows, screen_rows
@@ -144,6 +146,27 @@ class FeedListView(ListView):
         super().__init__(*args, **kwargs)
         self._last_width = 0
         self._resize_timer: Timer | None = None
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if new_value > old_value and self.is_mounted and isinstance(self.screen, MainScreen):
+            self.screen._maybe_auto_more()
+
+    def on_mouse_scroll_down(self, event: MouseScrollDown) -> None:
+        if (
+            not (event.ctrl or event.shift)
+            and self.is_vertical_scroll_end
+            and isinstance(self.screen, MainScreen)
+        ):
+            self.screen._maybe_auto_more()
+
+    def restore_index(self, index: int) -> None:
+        """重建后恢复光标；滚动位置由视口锚点恢复，避免原生选中动作再滚一次。"""
+        self.set_reactive(ListView.index, index)
+        child = self.highlighted_child
+        if child is not None:
+            child.highlighted = True
+            self.post_message(self.Highlighted(self, child))
 
     def on_resize(self, event: Resize) -> None:
         if event.size.width == self._last_width:
@@ -275,6 +298,11 @@ class MainScreen(MainSetupScreen):
         self._feed_memory: dict[str, int] = {}
         self.items: list[FeedItem] = []
         self.feed_loader: FeedLoader | None = None  # 持有活页签，切流/退出前要 close
+        self._page_status_key: str | None = None  # 翻页状态随列表重排保留
+        self._list_render_lock = asyncio.Lock()
+        self._restoring_scroll = False
+        self._feed_status = ""
+        self._feed_load_failed = False
         # 本批「新抓到」的条目数（note_fetched 返回集的长度）：只喂顶部状态行
         # 的「N 新」计数。行首圆点不看它——未读是持久态，直到打开才消失
         # （传统阅读器语义；「新」是瞬态信息，归状态行）
@@ -412,17 +440,35 @@ class MainScreen(MainSetupScreen):
 
     async def release_feed_loader(self) -> None:
         """关掉当前流 loader 持有的活页签并复位（切流/登录前让出资源）。"""
-        if self.feed_loader is not None:
-            await self.feed_loader.close()
-            self.feed_loader = None
+        self.workers.cancel_group(self, "more")
+        loader, self.feed_loader = self.feed_loader, None
+        self._page_status_key = None
+        if loader is not None:
+            await loader.close()
+
+    def _set_feed_status(self, text: str) -> None:
+        self._feed_status = text
+        if self.app.screen is self:
+            self.app.sub_title = text
+
+    def on_screen_resume(self) -> None:
+        # 翻页请求期间可以进入详情，回列表时恢复最新状态而非进详情前的快照。
+        self.call_after_refresh(self.restore_feed_status)
+
+    def restore_feed_status(self) -> None:
+        if self.app.screen is self:
+            self.app.sub_title = self._feed_status
 
     async def _refresh(self) -> None:
         await self.release_feed_loader()  # 切流前关掉旧页签（await 完成再继续）
-        if not self.sources:  # 全部停用：常驻空态指路（F2 再开），不退出
-            view = self.query_one("#feed", ListView)
-            view.clear()
+        self._feed_load_failed = False
+        view = self.query_one("#feed", ListView)
+        async with self._list_render_lock:
+            self._restoring_scroll = False
+            await view.clear()
             self.items = []
-            self.app.sub_title = ""
+        if not self.sources:  # 全部停用：常驻空态指路（F2 再开），不退出
+            self._set_feed_status("")
             self.show_empty(t("main.empty_no_sources"))
             return
         source = self.current_source
@@ -431,10 +477,7 @@ class MainScreen(MainSetupScreen):
 
         # Header 副标题 = 状态行（站点/信息流位置由 tab 条与边栏承担）；纯文本
         # 不写 markup（Header 的 Content 解析行为不确定）
-        self.app.sub_title = t("read.loading")
-        view = self.query_one("#feed", ListView)
-        view.clear()
-        self.items = []
+        self._set_feed_status(t("read.loading"))
         # 离线兜底先画缓存：重启秒开、断网可翻（详情自带正文的 RSS/Telegram
         # 离线也能读）；刷新成功整批替换，失败/未登录保留缓存不清屏。缓存
         # 内容在抓取时已登记过已见，不是「新」——快照清空
@@ -445,8 +488,9 @@ class MainScreen(MainSetupScreen):
         try:
             loader = await open_coro
         except LoginRequired as exc:
+            self._feed_load_failed = True
             if not self.items:
-                self.app.sub_title = t("main.status_signed_out")
+                self._set_feed_status(t("main.status_signed_out"))
             hint = t("main.hint_login", error=exc)
             self._tui.accounts.mark_stale(source)  # Ctrl+U 此后直接给登录框（判登正被骗着）
             if source.source_id in self._tui.accounts.refused:
@@ -461,12 +505,13 @@ class MainScreen(MainSetupScreen):
             await self._tui.accounts.on_login_wall(source, hint)
             return
         except Exception as exc:
+            self._feed_load_failed = True
             # 缓存行保留（有内容时不清屏不亮空态）：断网/改版时旧内容仍可翻
             logger.warning(
                 "刷新失败 source=%s feed=%s", source.source_id, self.current_feed,
                 exc_info=True,
             )
-            self.app.sub_title = t("read.status_failed")
+            self._set_feed_status(t("read.status_failed"))
             feedback.fail(self, source, exc)
             if not self.items:
                 self.show_empty(
@@ -492,9 +537,16 @@ class MainScreen(MainSetupScreen):
         实参会在赋值前求值，缓存态的「刷新中」文案走显式入参。行画的是
         _shown（F4 过滤态 = 未读子集），self.items 保持全量。
         """
+        async with self._list_render_lock:
+            await self._paint_items_locked(items, source, sub)
+
+    async def _paint_items_locked(
+        self, items: list[FeedItem], source: Source, sub: str | None
+    ) -> None:
         view = self.query_one("#feed", ListView)
-        view.clear()
-        self.items = items
+        await view.clear()
+        # loader 会在取下一页时原地追加，渲染层只在翻页成功后更新已显示的快照。
+        self.items = list(items)
         self._score_width = score_col_width(source, self.items)  # 列宽按本批最长元信息定
         self._tag_width = tag_col_width(self.items)  # 聚合流的源名列（单源流 0）
         self._time_width = time_col_width(self.items)  # 相对时间列（无时间批 0）
@@ -522,7 +574,7 @@ class MainScreen(MainSetupScreen):
             self.show_empty(self._empty_hint())  # 有数据但被过滤光：指路去关过滤
         else:
             self.show_empty(t("main.empty_no_content"))
-        self.app.sub_title = sub if sub is not None else self._count_sub()
+        self._set_feed_status(sub if sub is not None else self._count_sub())
 
     def _empty_hint(self) -> str:
         """过滤态空表的专属指路（F4 与 / 并存时给更具体的标题过滤那条）。"""
@@ -546,11 +598,17 @@ class MainScreen(MainSetupScreen):
     def _count_sub(self) -> str:
         """状态行计数文案：本批有「新」带新计数（刷新与 Ctrl+N 共用）。"""
         n = len(self._shown())
+        if self._page_status_key is not None:
+            return t(self._page_status_key, n=n)
         return (
             t("main.status_with_new", n=n, new=self._new_count)
             if self._new_count
             else t("main.status_count", n=n)
         )
+
+    def _set_page_status(self, key: str | None) -> None:
+        self._page_status_key = key
+        self._set_feed_status(self._count_sub())
 
     def show_empty(self, text: str) -> None:
         """空态/失败态：列表区无内容时的常驻屏内提示（notify 是瞬时反馈，这是常驻状态）。"""
@@ -561,38 +619,53 @@ class MainScreen(MainSetupScreen):
     def _hide_empty(self) -> None:
         self.query_one("#empty-hint", Label).display = False
 
+    def _same_feed(self, loader: FeedLoader, source: Source, feed: str) -> bool:
+        return (
+            loader is self.feed_loader
+            and bool(self.sources)
+            and source is self.current_source
+            and feed == self.current_feed
+        )
+
     async def _load_more_feed(self) -> None:
         loader = self.feed_loader
-        if loader is None:
+        if loader is None or not self.sources:
             return
+        source, feed = self.current_source, self.current_feed
         # 列表屏的加载更多没有独立加载行：进行中/结果全部落进常驻状态行
         # （Cloudflare 顶跳最长能到数十秒，没有进行中提示会像按键失灵）
-        self.app.sub_title = t("main.status_more_loading", n=len(self.items))
+        self._set_page_status("main.status_more_loading")
         try:
             new = await loader.load_more()
         except Exception as exc:
+            if not self._same_feed(loader, source, feed):
+                return
             logger.warning(
-                "加载更多失败 source=%s feed=%s", self.current_source.source_id, self.current_feed,
+                "加载更多失败 source=%s feed=%s", source.source_id, feed,
                 exc_info=True,
             )
-            self.app.sub_title = t("main.status_more_failed", n=len(self.items))
+            self._set_page_status("main.status_more_failed")
             if isinstance(exc, LoginRequired):
-                self._tui.accounts.mark_stale(self.current_source)  # 会话失效记账
+                self._tui.accounts.mark_stale(source)  # 会话失效记账
             feedback.fail(
-                self, self.current_source, exc, action="feedback.action_more_failed"
+                self, source, exc, action="feedback.action_more_failed"
             )
             return
-        if loader is not self.feed_loader:
-            return  # 期间切流/刷新：旧 loader 的迟到结果不能混进新列表
-        if not new:
-            if loader.done:
-                self.app.sub_title = t("main.status_no_more", n=len(self.items))
-                feedback.info(self, t("main.toast_no_more"))
-            else:
-                self.app.sub_title = t("main.status_no_new", n=len(self.items))
-                feedback.info(self, t("main.toast_no_new_retry"))
-            return
-        self.items = loader.items
+        async with self._list_render_lock:
+            if not self._same_feed(loader, source, feed):
+                return  # 期间切流/刷新：旧 loader 的迟到结果不能混进新列表
+            if not new:
+                if loader.done:
+                    self._set_page_status("main.status_no_more")
+                    feedback.info(self, t("main.toast_no_more"))
+                else:
+                    self._set_page_status("main.status_no_new")
+                    feedback.info(self, t("main.toast_no_new_retry"))
+                return
+            await self._append_feed_batch(loader, new)
+
+    async def _append_feed_batch(self, loader: FeedLoader, new: list[FeedItem]) -> None:
+        self.items = list(loader.items)
         # 新批次的首见数累进「新」计数与角标（不重数整流——批是局部的），缓存重写；
         # store 计数变了但部件不会自己动——边栏角标要跟着刷新（漏了这里会停在旧值）
         self._new_count += len(self._tui.state.note_fetched(new, self.current_feed))
@@ -607,13 +680,14 @@ class MainScreen(MainSetupScreen):
             or new_tag > self._tag_width
             or new_time > self._time_width
             or self._unread_only
+            or self._title_filter
         ):
             # 新批次带来更长的元信息/源名/成列时间（或过滤态下行集变化）：
             # 列变宽或行集重算——全量重建，不只是追加新行
             self._score_width = new_width
             self._tag_width = new_tag
             self._time_width = new_time
-            await self.rebuild_items()
+            await self._rebuild_items(preserve_scroll=True)
         else:
             width = self._wrap_width()
             await view.extend(
@@ -631,8 +705,8 @@ class MainScreen(MainSetupScreen):
                     for it in new
                 ]
             )  # 单次挂载 = 单次布局
-        self._hide_empty()
-        self.app.sub_title = self._count_sub()
+            self._hide_empty()
+        self._set_page_status("main.status_no_more" if loader.done else None)
 
     # ---- 列表项构建与折行 ----
 
@@ -647,11 +721,23 @@ class MainScreen(MainSetupScreen):
 
     async def rebuild_items(self) -> None:
         """按当前宽度/过滤态重排列表（只重排版，不重新抓取；行集 = _shown）。"""
+        async with self._list_render_lock:
+            await self._rebuild_items()
+
+    async def _rebuild_items(self, *, preserve_scroll: bool = False) -> None:
         if not self.items:
             return
-        view = self.query_one("#feed", ListView)
+        view = self.query_one("#feed", FeedListView)
         idx = view.index
-        view.clear()
+        anchor = None
+        if preserve_scroll:
+            # 新批次可能改变元信息列宽，旧标题会重新折行。按视口首行及行内偏移
+            # 恢复阅读断点，避免仅恢复选中项导致滚动/鼠标阅读位置跳动。
+            for i, row in enumerate(view.children):
+                if row.virtual_region.bottom > view.scroll_y:
+                    anchor = (i, max(0, view.scroll_y - row.virtual_region.y))
+                    break
+        await view.clear()
         width = self._wrap_width()
         src = self.current_source
         shown = self._shown()
@@ -670,13 +756,31 @@ class MainScreen(MainSetupScreen):
                 for it in shown
             ]
         )
+        self._restoring_scroll = True
+        anchor_row = None
+        if anchor is not None and anchor[0] < len(view.children):
+            anchor_row = (view.children[anchor[0]], anchor[1])
         if shown:
-            view.index = 0 if idx is None else min(idx, len(shown) - 1)
+            index = 0 if idx is None else min(idx, len(shown) - 1)
+            if anchor_row is not None:
+                view.restore_index(index)
+            else:
+                view.index = index
             self._hide_empty()
         else:
             view.index = None
             self.show_empty(self._empty_hint())
-        self.app.sub_title = self._count_sub()
+        self._set_feed_status(self._count_sub())
+        view.call_after_refresh(self._restore_list_scroll, anchor_row)
+
+    def _restore_list_scroll(self, anchor: tuple[Widget, float] | None) -> None:
+        view = self.query_one("#feed", ListView)
+        if anchor is not None and anchor[0].parent is view:
+            region = anchor[0].virtual_region
+            view.scroll_to(
+                y=region.y + min(anchor[1], region.height - 1), animate=False, immediate=True
+            )
+        self._restoring_scroll = False
 
     # ---- 已读/未读（状态在 core/store.py，行首圆点见 ui/list_render.py）----
 
@@ -892,6 +996,7 @@ class MainScreen(MainSetupScreen):
         target %= len(self.sources)
         if target == self.source_idx:
             return
+        self.workers.cancel_group(self, "more")
         self.source_idx = target
         self._restore_feed_idx()  # 回到该站上次的信息流
         await self._render_source_tabs()  # 高亮跟随（键盘/点击都走这里）
@@ -916,6 +1021,7 @@ class MainScreen(MainSetupScreen):
             return
         if self.feed_idx == idx:
             return  # 已在该流，不重复刷新
+        self.workers.cancel_group(self, "more")
         self.feed_idx = idx
         self._feed_memory[self.current_source.source_id] = idx  # 切站回来还在这个板块
         await self._render_feed_sidebar()  # 高亮跟随（←/→ /点击都走这里）
@@ -1013,6 +1119,9 @@ class MainScreen(MainSetupScreen):
             view.focus()
             return
         view.action_cursor_down()
+        # 短列表没有 scroll_y 变化：游标抵达最后一行时也可连续下翻。
+        if view.index is None or view.index == len(view.children) - 1:
+            self._maybe_auto_more()
 
     def action_nav_enter(self) -> None:
         """Enter 的单点分派：边栏/源栏态回列表（流/站已随行走就地切换）；
@@ -1040,6 +1149,10 @@ class MainScreen(MainSetupScreen):
         if self._pane != Pane.LIST:
             return
         view = self.query_one("#feed", FeedListView)
+        if key in ("end", "pagedown") and view.is_vertical_scroll_end:
+            # 已到底时原生滚动不会产生 scroll_y 变化，直接尝试加载即可。
+            self._maybe_auto_more()
+            return
         fn = {
             "home": view.action_scroll_home,
             "end": view.action_scroll_end,
@@ -1058,11 +1171,37 @@ class MainScreen(MainSetupScreen):
         self._mark_read(item)  # Ctrl+O 也是「打开了这条」：与 Enter 的浏览器兜底同语义
         webbrowser.open(item.url)
 
+    def _maybe_auto_more(self) -> None:
+        if (
+            self.app.screen is self
+            and self._pane == Pane.LIST
+            and self.feed_loader is not None
+            and self._page_status_key not in ("main.status_more_failed", "main.status_no_new")
+            and not self._restoring_scroll
+            and not self._list_render_lock.locked()
+            and not worker_busy(self, "more", "default")
+            and not self._tui.accounts.in_progress
+            and near_bottom(self.query_one("#feed", ListView))
+        ):
+            if self.feed_loader.done:
+                self._set_page_status("main.status_no_more")
+            else:
+                self.action_more()
+
     def action_more(self) -> None:
+        if worker_busy(self, "more", "default"):
+            return  # 已在加载，不取消请求、不重复翻页
         if self.feed_loader is None:
-            feedback.info(self, t("main.toast_nothing_to_load"))  # 失败/空态下按 Ctrl+N 也绝不无声
+            if self._feed_load_failed and self.sources:
+                self.action_refresh()
+            else:
+                feedback.info(self, t("main.toast_nothing_to_load"))
             return
-        self.run_worker(self._load_more_feed(), group="more", exclusive=True)
+        if self.feed_loader.done:
+            self._set_page_status("main.status_no_more")
+            feedback.info(self, t("main.toast_no_more"))
+            return
+        self.run_worker(self._load_more_feed(), group="more")
 
     # ---- 账号：Ctrl+U（动线在 ui/account.AccountFlow）----
 

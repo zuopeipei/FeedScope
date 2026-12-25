@@ -380,17 +380,15 @@ async def _run_flow(opened: list[str]) -> None:
         ), "已在首篇：反馈而非静默"
         assert detail.item.id == "i0", "边界处不换篇"
 
-        # 读到末尾再按 Ctrl+N：视口应停在原阅读断点（新楼层从底部接上），不整屏跳走
+        # 读到末尾自动翻页：视口应停在原阅读断点，新楼层从底部接上。
         body = detail.query_one("#detail-body", VerticalScroll)
+        scroll_before = body.max_scroll_y
+        assert scroll_before > 0
         body.scroll_end(animate=False)
         assert await settle(
-            pilot, lambda: body.max_scroll_y > 0 and body.scroll_y >= body.max_scroll_y - 0.5
-        ), "读到末尾（首批溢出视口，scroll_y > 0）"
-        scroll_before = body.scroll_y
-
-        await pilot.press("ctrl+n")
-        assert await settle(pilot, lambda: len(detail.loader.doc.answers) == 5), "Ctrl+N 加载更多回答"
-        assert body.scroll_y == scroll_before, "Ctrl+N 后视口停在原阅读断点（不整屏滚动）"
+            pilot, lambda: len(detail.query(".floor-head")) == 5 and detail._exhausted
+        ), "自动加载更多回答"
+        assert body.scroll_y == scroll_before, "自动翻页后视口停在原阅读断点（不整屏滚动）"
         assert body.max_scroll_y > scroll_before, "新批次确实加长了内容（断言有意义）"
 
         await pilot.press("ctrl+n")
@@ -881,11 +879,10 @@ async def _run_reading_column_flow() -> None:
         assert first.region.height > wide_height
         assert all(not line.startswith(("，", "。")) for line in first.source.splitlines())
 
-        # 窄屏下翻页保持视口，新批正文沿用当前列宽。
+        # 窄屏下自动翻页保持视口，新批正文沿用当前列宽。
+        scroll_before = body.max_scroll_y
+        assert scroll_before > 0
         body.scroll_end(animate=False)
-        assert await settle(pilot, lambda: body.scroll_y == body.max_scroll_y > 0)
-        scroll_before = body.scroll_y
-        await pilot.press("ctrl+n")
         assert await settle(pilot, lambda: len(detail.query(".floor-head")) == 5)
         assert body.scroll_y == scroll_before
         await check_column(detail, 52, 46)
@@ -1182,12 +1179,11 @@ async def _run_pane_navigation_flow() -> None:
         assert app.main._pane == "sidebar"
         await pilot.press("pageup", "home", "end", "pagedown")
         await pilot.pause()
-        assert app.main._pane == "sidebar" and app.main.feed_idx == 0, "边栏态翻页键不碰列表也不动流"
+        assert app.main._pane == "sidebar" and app.main.feed_idx == 0 and len(app.main.items) == 3, "边栏态翻页键不碰列表也不动流"
         await pilot.press("enter")
         assert app.main._pane == "list"
         await pilot.press("pageup", "home", "pagedown")
-        await pilot.pause()
-        assert app.main._pane == "list" and len(app.main.items) == 3, "列表态翻页键照常（视口滚动不炸）"
+        assert await settle(pilot, lambda: app.main._pane == "list" and len(app.main.items) == 5), "列表态 PageDown 自动翻页"
 
         # 切站落边栏：Tab/Shift+Tab 切完键盘先停在边栏（先挑流），连按一次一
         # 键地切站（焦点留在列表，不退化成焦点轮换），边栏 Enter 回列表
@@ -1200,6 +1196,7 @@ async def _run_pane_navigation_flow() -> None:
         assert await settle(pilot, lambda: app.main.source_idx == 0 and app.main._pane == "sidebar"), "Shift+Tab 同款"
         await pilot.press("enter")
         assert app.main._pane == "list", "边栏 Enter 回列表"
+        assert await settle(pilot, lambda: len(app.main.items) == 3), "切站重新加载首批"
 
         # 列表 ←/→ 不再切流（切流只在边栏 ↑/↓）：→ 抵右缘无事，← 进边栏停当前流
         await pilot.press("right")

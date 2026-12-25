@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The feed list and reading screens automatically load the next page when scrolling near the bottom; Ctrl+N remains available for manual loading and retries.
 - Follow terminal theme (`Ctrl+T`), using the active terminal's colors and ANSI palette.
 
 ### Changed

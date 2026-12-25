@@ -81,18 +81,22 @@ async def _run_filter() -> None:
         assert app.sub_title.startswith("2 条")
 
         # 过滤态里 Enter 读完一条：行直接消失（newsboat 语义），角标同减。
-        # 过滤后首行是 i1（video 类型，Enter 跳浏览器）：下移到 i2（topic）进详情
+        # 过滤后首行是 i1（video 类型，Enter 跳浏览器）：下移到 i2（topic）时
+        # 自动补上第二页的两条未读，选中项仍是 i2。
         await pilot.press("down")
+        assert await settle(pilot, lambda: len(app.main.items) == 5 and len(_rows(app)) == 4)
+        assert app.main.current_item().id == "i2"
         await pilot.press("enter")
         assert await settle(pilot, lambda: isinstance(app.screen, DetailScreen))
         await pilot.press("escape")
         assert await settle(pilot, lambda: isinstance(app.screen, MainScreen))
-        assert await settle(pilot, lambda: _rows(app) == ["●"]), "读过的行从过滤视图消失"
-        assert await settle(pilot, lambda: _badge_num(app) == 1)
+        assert await settle(pilot, lambda: _rows(app) == ["●", "●", "●"]), "读过的行从过滤视图消失"
+        assert [it.id for it in app.main._shown()] == ["i1", "i10", "i11"]
+        assert await settle(pilot, lambda: _badge_num(app) == 3)
 
         await pilot.press("f4")
         assert last_notification(app) == "只看未读：关"
-        assert await settle(pilot, lambda: len(_rows(app)) == 3), "关掉恢复全量"
+        assert await settle(pilot, lambda: _rows(app) == ["", "●", "", "●", "●"]), "关掉恢复全量"
 
 
 def test_mark_all_read_with_confirm(stub_registry) -> None:

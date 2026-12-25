@@ -140,8 +140,7 @@ class FavoritesScreen(Screen[None]):
         self._rerender()
 
     async def on_unmount(self) -> None:
-        if self._prev_sub_title is not None:
-            self.app.sub_title = self._prev_sub_title
+        self._tui.restore_sub_title(self._prev_sub_title)
 
     def on_resize(self, event: Resize) -> None:
         """改宽防抖重建（标题折行算术依赖宽度；首布局前 region 为 0，首个 Resize 自愈）。"""

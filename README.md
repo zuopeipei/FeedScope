@@ -108,7 +108,7 @@ feedscope
 | `←` / `→` | Region moves: from the list `←` enters the sidebar (staying on the current feed) and `→` hits the right edge; from the sidebar `→` returns to the list and `←` goes to the source bar; in the source bar switches site in place; prev / next article in details; prev / next floor in reply layers |
 | `↑` / `↓` | Move selection / scroll body; `↑` on the first row of any region climbs to the top source bar |
 | `Enter` | Open detail; inside a detail, open the discussion layer of the floor you are reading; return to the list from the sidebar / source bar |
-| `Ctrl+N` | Load more (list / floors / comments, each layer independently) |
+| `Ctrl+N` | Manually load more / retry (list / floors / comments) |
 | `Ctrl+O` | Open current item in browser |
 | `Ctrl+Y` | Copy the current item's link (in details, copies the article you are reading; in reply layers, the floor-direct link) |
 | `Ctrl+R` | Toggle read / unread on the current item (mark it unread to revisit) |
@@ -128,6 +128,8 @@ feedscope
 | `Ctrl+Q` | Quit (double `Ctrl+C` as fallback) |
 
 All keys are non-printing — they work while a Chinese IME is active; typing printable characters by mistake shows a hint. The top tab bar and the left sidebar are clickable and drive the same code path as the keyboard. Arrow keys follow CLI conventions: `↑`/`↓` move the selection within the current list; `↑` on the first row of any region climbs to the source bar (the top region sits above everything), and `↓` from the source bar descends to the sidebar (inverse of the sidebar's first-feed `↑`); other region moves are horizontal — in the source bar `←`/`→` switches site in place; in the sidebar `↑`/`↓` switches feed in place, `→` returns to the list and `←` goes to the source bar; in the list `←` enters the sidebar (staying on the current feed) and `→` hits the right edge; `Enter` / `Esc` return to the list at any time. Dialogs (source manager / subscriptions / input / confirm / account) support the same arrow-key focus movement: `↓` past the bottom of the list enters the button row, `↑` returns to the list, `←`/`→` move between buttons, and `Enter` presses the focused button.
+
+Scroll down in the feed list, detail or comments screen to automatically load the next page within half a screen of the bottom. Press `Ctrl+N` to retry after an error or an empty page.
 
 ### Read state & offline
 

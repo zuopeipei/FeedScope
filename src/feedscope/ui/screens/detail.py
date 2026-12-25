@@ -27,6 +27,7 @@ from feedscope.ui.screens.answer import AnswerScreen
 from feedscope.ui.screens.reading import (
     READING_CSS,
     PagedReadingScreen,
+    ReadingScroll,
     dim_line,
     divider,
     floor_head,
@@ -86,7 +87,7 @@ class DetailScreen(PagedReadingScreen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield VerticalScroll(id="detail-body", classes="read-body")
+        yield ReadingScroll(id="detail-body", classes="read-body")
         yield Footer()
 
     def _body_scroll(self) -> VerticalScroll:
@@ -193,7 +194,7 @@ class DetailScreen(PagedReadingScreen):
         """尾行动线预告：只留 Footer 没有的语义增量（按了会加载/进入什么）；
         纯键位复读（换篇/返回）是常驻 Footer 的职责——尾行复读会被短帖
         读者当成正文的一部分。Enter 评论段只在源有评论层时列出。"""
-        segs = [t("read.hint_more", unit=self._unit)]
+        segs = [self._more_hint()]
         if self.source.supports_comments:
             segs.append(t("read.hint_comments", unit=self._unit, cunit=self.source.comment_unit))
         return Static(f"[dim]── {' · '.join(segs)} ──[/dim]", classes="tail-line tail-hint")

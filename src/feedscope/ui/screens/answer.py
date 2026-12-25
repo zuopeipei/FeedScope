@@ -27,6 +27,7 @@ from feedscope.ui import Bindings, feedback
 from feedscope.ui.screens.reading import (
     READING_CSS,
     PagedReadingScreen,
+    ReadingScroll,
     dim_line,
     divider,
     floor_head,
@@ -97,7 +98,7 @@ class AnswerScreen(PagedReadingScreen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield VerticalScroll(id="answer-body-scroll", classes="read-body")
+        yield ReadingScroll(id="answer-body-scroll", classes="read-body")
         yield Footer()
 
     def _body_scroll(self) -> VerticalScroll:
@@ -118,7 +119,7 @@ class AnswerScreen(PagedReadingScreen):
         # class 不用 id：hint 会随楼层增删反复挂载，id 会在摘除延迟时撞重。
         # 只留 Footer 没有的语义增量（加载什么）；换楼层/返回是 Footer 的键位职责
         return Static(
-            f"[dim]── {t('read.hint_more', unit=self._unit)} ──[/dim]",
+            f"[dim]── {self._more_hint()} ──[/dim]",
             classes="tail-line tail-hint",
         )
 
